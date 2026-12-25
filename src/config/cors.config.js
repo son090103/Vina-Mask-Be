@@ -1,6 +1,6 @@
-// Tên miền được phép gọi API, khai báo trong .env: CORS_ORIGINS=https://a.com,https://b.com
-const whitelist = (process.env.CORS_ORIGINS || "")
-  .split(",")
+// Tên miền được phép gọi API, khai báo trong .env: FRONTEND_URL (giao diện chính) và CORS_ORIGINS=https://a.com,https://b.com
+const whitelist = [process.env.FRONTEND_URL, ...(process.env.CORS_ORIGINS || "").split(",")]
+  .filter(Boolean)
   .map((origin) => origin.trim().replace(/\/$/, ""))
   .filter(Boolean);
 

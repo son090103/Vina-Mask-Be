@@ -95,8 +95,19 @@ const TODAY = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
 const add = (iso, n) => new Date(Date.parse(iso) + n * 864e5).toISOString().slice(0, 10);
 
 // ---------- Database tạm + api
-const pgClient = (database) =>
-  new Client({ host: process.env.DB_HOST, port: Number(process.env.DB_PORT) || 5432, user: process.env.DB_USER, password: process.env.DB_PASSWORD, database });
+// PostgreSQL dùng để test: TEST_DB_HOST, TEST_DB_PORT, TEST_DB_USER, TEST_DB_PASSWORD (mặc định lấy DB_* trong .env).
+// Chỉ chạy trên máy (localhost): test tạo / xóa database, không được đụng DB thật trên cloud (vd Supabase)
+const TEST_DB = {
+  host: process.env.TEST_DB_HOST || process.env.DB_HOST || "127.0.0.1",
+  port: Number(process.env.TEST_DB_PORT || process.env.DB_PORT) || 5432,
+  user: process.env.TEST_DB_USER || process.env.DB_USER || "postgres",
+  password: process.env.TEST_DB_PASSWORD ?? process.env.DB_PASSWORD,
+};
+if (!["localhost", "127.0.0.1", "::1"].includes(TEST_DB.host)) {
+  console.error(`Dừng: DB test đang trỏ tới ${TEST_DB.host}. Đặt TEST_DB_HOST=127.0.0.1 (và TEST_DB_PASSWORD) để test trên PostgreSQL ở máy.`);
+  process.exit(1);
+}
+const pgClient = (database) => new Client({ ...TEST_DB, database });
 
 const adminQuery = async (sql) => {
   const c = pgClient("postgres");
@@ -108,9 +119,9 @@ const adminQuery = async (sql) => {
   }
 };
 
-const startApi = () =>
+const startApi = (dbName = DB_NAME, logFile = LOG_FILE, extraEnv = {}) =>
   new Promise((resolve, reject) => {
-    const log = fs.openSync(LOG_FILE, "w");
+    const log = fs.openSync(logFile, "a");
     const child = spawn(process.execPath, ["Server.js"], {
       cwd: API_DIR,
       stdio: ["ignore", "pipe", "pipe"],
@@ -118,17 +129,25 @@ const startApi = () =>
         ...process.env,
         NODE_ENV: "test",
         PORT: String(PORT),
-        DB_NAME,
-        DB_NAME_TEST: DB_NAME,
+        DATABASE_URL: "",
+        DB_HOST: TEST_DB.host,
+        DB_PORT: String(TEST_DB.port),
+        DB_USER: TEST_DB.user,
+        DB_PASSWORD: TEST_DB.password ?? "",
+        DB_SSL: "false",
+        DB_NAME: dbName,
+        DB_NAME_TEST: dbName,
         UPLOAD_DIR,
         TASK_OVERDUE_CRON: "* * * * *",
         SEED_LEADER_PASSWORD: crypto.randomUUID(),
         LOGIN_MAX_FAILS: "5",
         LOGIN_MAX_FAILS_PER_IP: "1000",
+        SEED_DEMO_DATA: "false",
+        ...extraEnv,
       },
     });
     let ready = false;
-    const timer = setTimeout(() => reject(new Error("api không khởi động được sau 60 giây, xem " + LOG_FILE)), 60000);
+    const timer = setTimeout(() => reject(new Error("api không khởi động được sau 60 giây, xem " + logFile)), 60000);
     const onData = (chunk) => {
       fs.writeSync(log, chunk);
       if (!ready && chunk.toString().includes("API đang chạy")) {
@@ -142,7 +161,7 @@ const startApi = () =>
     child.on("exit", (code) => {
       if (!ready) {
         clearTimeout(timer);
-        reject(new Error(`api thoát (mã ${code}) trước khi chạy, xem ${LOG_FILE}`));
+        reject(new Error(`api thoát (mã ${code}) trước khi chạy, xem ${logFile}`));
       }
     });
   });
@@ -573,6 +592,80 @@ const run = async (pg) => {
   ow.s.close();
 };
 
+const stopApi = async (child) => {
+  if (!child || child.exitCode !== null) return;
+  const exited = new Promise((r) => child.once("exit", r));
+  child.kill();
+  await exited;
+};
+
+const logErrors = (file) =>
+  (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "")
+    .split(/\r?\n/)
+    .filter((l) => /^\s*(\w*Error\b|Unhandled|\[.*\] .*(lỗi|error))/i.test(l));
+
+// Dữ liệu mẫu (seeders/20261225120000-seed-demo.js): DB mới, bật SEED_DEMO_DATA, khởi động 2 lần
+const DEMO_DB = `${DB_NAME}_demo`;
+const DEMO_LOG = path.join(UPLOAD_DIR, "api-demo.log");
+const checkDemoSeed = async () => {
+  sec("Dữ liệu mẫu (seeder)");
+  const env = { SEED_DEMO_DATA: "true", SEED_DEMO_PASSWORD: "Demo12345!", SEED_LEADER_PASSWORD: "Leader12345!" };
+  await adminQuery(`CREATE DATABASE ${DEMO_DB}`);
+  const pgDemo = pgClient(DEMO_DB);
+  let api = null;
+  try {
+    api = await startApi(DEMO_DB, DEMO_LOG, env);
+    await pgDemo.connect();
+    const count = async (sql) => (await pgDemo.query(sql)).rows[0].n;
+    const snapshot = async () => ({
+      users: await count("SELECT count(*)::int n FROM users"),
+      permissions: await count("SELECT count(*)::int n FROM permissions"),
+      tasks: await count("SELECT count(*)::int n FROM tasks"),
+      extensions: await count("SELECT count(*)::int n FROM task_extensions"),
+    });
+    const first = await snapshot();
+    check("có log tạo dữ liệu mẫu", fs.readFileSync(DEMO_LOG, "utf8").includes("[seed] Đã tạo dữ liệu mẫu"));
+    check("7 tài khoản (leader + 6 mẫu), 15 công việc, 2 lần gia hạn", first.users === 7 && first.tasks === 15 && first.extensions === 2, first);
+    check("người đã nghỉ bị khóa", (await count("SELECT count(*)::int n FROM users WHERE NOT is_active")) === 1);
+
+    const leader = (await call("POST", "/auth/login", null, { email: LEADER_EMAIL, password: "Leader12345!" })).body.data?.accessToken;
+    const an = await call("POST", "/auth/login", null, { email: "an.nguyen@vinamask.local", password: "Demo12345!" });
+    check("đăng nhập tài khoản mẫu bằng SEED_DEMO_PASSWORD", Boolean(leader) && an.status === 200, an.body);
+    const em = await call("POST", "/auth/login", null, { email: "em.hoang@vinamask.local", password: "Demo12345!" });
+    const emTasks = await call("GET", "/tasks?limit=100", em.body.data?.accessToken);
+    check("người không quyền chỉ thấy việc của mình", emTasks.status === 200 && emTasks.body.data.rows.length > 0 && emTasks.body.data.rows.every((r) => r.assignee_name === "Hoàng Văn Em" || r.assignee_id === emTasks.body.data.rows[0].assignee_id), emTasks.body.data?.rows?.length);
+    check("tài khoản đã khóa không đăng nhập được", (await call("POST", "/auth/login", null, { email: "giang.vu@vinamask.local", password: "Demo12345!" })).status !== 200);
+
+    const all = (await call("GET", "/tasks?limit=100", leader)).body.data.rows;
+    const statuses = new Set(all.map((r) => r.status));
+    const approvals = new Set(all.map((r) => r.approval_status));
+    check("có đủ trạng thái: chưa bắt đầu, đang làm, quá hạn, hoàn thành", ["TODO", "DOING", "LATE", "DONE"].every((s) => statuses.has(s)), [...statuses]);
+    check("có việc đợi duyệt, đã duyệt, bị trả lại", ["PENDING", "APPROVED", "REJECTED"].every((s) => approvals.has(s)), [...approvals]);
+    check("có việc đã gia hạn", all.some((r) => r.stage === "EXTENDED"), all.map((r) => r.stage));
+
+    await sleep(500);
+    const notif = (await call("GET", "/notifications", leader)).body.data;
+    check("leader có thông báo (đợi duyệt, bắt đầu làm...)", notif.unread > 0, notif);
+    check("không có thông báo tự gửi cho chính mình", (await count("SELECT count(*)::int n FROM notifications WHERE user_id = actor_id")) === 0);
+    check("có lịch sử thay đổi", (await count("SELECT count(*)::int n FROM change_history")) > 15);
+
+    const P = add(TODAY.slice(0, 8) + "01", -1).slice(0, 8) + "01";
+    const ev = (await call("GET", `/evaluations?period=MONTH&date=${P}`, leader)).body.data;
+    check("tháng trước có số liệu đánh giá", ev.summary.completed >= 5, ev.summary);
+    check("xuất Excel tháng trước được", (await raw("GET", `/evaluations/export/excel?period=MONTH&date=${P}`, leader)).status === 200);
+
+    await stopApi(api);
+    api = await startApi(DEMO_DB, DEMO_LOG, env);
+    const second = await snapshot();
+    check("khởi động lại không tạo trùng dữ liệu mẫu", JSON.stringify(second) === JSON.stringify(first), { first, second });
+    check("log dữ liệu mẫu không có lỗi", logErrors(DEMO_LOG).length === 0, logErrors(DEMO_LOG).slice(0, 10));
+  } finally {
+    await pgDemo.end().catch(() => {});
+    await stopApi(api);
+    await adminQuery(`DROP DATABASE IF EXISTS ${DEMO_DB} WITH (FORCE)`).catch(() => {});
+  }
+};
+
 // Schema SQL (database/vinamask-postgres.sql) chạy được trên DB trống và có vn_fold
 const checkSchemaSql = async () => {
   sec("File schema SQL");
@@ -606,20 +699,21 @@ const checkSchemaSql = async () => {
     pg = pgClient(DB_NAME);
     await pg.connect();
     await run(pg);
+    await pg.end();
+    pg = null;
+    await stopApi(api);
+    api = null;
     await checkSchemaSql();
+    await checkDemoSeed();
   } catch (e) {
     crash = e.stack;
     console.error("\nLỖI", e.stack);
   } finally {
     await pg?.end().catch(() => {});
-    if (api) {
-      api.kill();
-      await new Promise((r) => (api.exitCode !== null ? r() : api.once("exit", r)));
-    }
-    const log = fs.existsSync(LOG_FILE) ? fs.readFileSync(LOG_FILE, "utf8") : "";
+    await stopApi(api);
     if (!crash) {
       section = "Log api";
-      const errors = log.split(/\r?\n/).filter((l) => /^\s*(\w*Error\b|Unhandled|\[.*\] .*(lỗi|error))/i.test(l));
+      const errors = logErrors(LOG_FILE);
       check("api không có lỗi 500 / lỗi chưa bắt", errors.length === 0, errors.slice(0, 10));
     }
     if (process.env.TEST_KEEP_DB === "1") {
