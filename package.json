@@ -1,0 +1,45 @@
+{
+  "name": "vinamask-api",
+  "private": true,
+  "main": "Server.js",
+  "scripts": {
+    "prestart": "node scripts/sync-share.js",
+    "start": "node Server.js",
+    "predev": "node scripts/sync-share.js",
+    "dev": "nodemon Server.js",
+    "db:migrate": "sequelize-cli db:migrate",
+    "db:migrate:undo": "sequelize-cli db:migrate:undo",
+    "db:seed": "sequelize-cli db:seed:all",
+    "pretest:full": "node scripts/sync-share.js",
+    "test:full": "node src/test/full-check.js",
+    "sync-share": "node scripts/sync-share.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "exceljs": "^4.4.0",
+    "express": "^5.3.0",
+    "jsonwebtoken": "^9.0.3",
+    "multer": "^2.5.0",
+    "node-cron": "^4.6.0",
+    "pg": "^8.23.1",
+    "pg-hstore": "^2.3.4",
+    "sequelize": "^6.37.8",
+    "socket.io": "^4.8.4",
+    "umzug": "^3.8.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.14",
+    "sequelize-cli": "^6.6.5",
+    "socket.io-client": "^4.8.4"
+  },
+  "nodemonConfig": {
+    "watch": [
+      ".",
+      "../Share"
+    ],
+    "ext": "js,json"
+  }
+}
