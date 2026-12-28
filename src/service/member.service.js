@@ -1,10 +1,17 @@
+const path = require("node:path");
 const bcrypt = require("bcryptjs");
 const { Op, UniqueConstraintError } = require("sequelize");
 const db = require("../../models");
 const { httpError } = require("../util/http-error");
 const { parsePaging, parseSort, likePattern } = require("../util/request.util");
+const { fillTemplateSheet, loadTemplate } = require("../util/xlsx-template.util");
 const { toFields } = require("../../share/fields.js");
-const { FIELDS_USER } = require("../../share/fields_user.js");
+const {
+  FIELDS_USER,
+  FIELDS_USER_EXPORT,
+  USER_EXPORT,
+  ACL_ROLE_SHORT_LABEL,
+} = require("../../share/fields_user.js");
 const { ACL_ROLE, toAclRoles } = require("../../share/constants.js");
 const { isAllowed } = require("../../share/rules.js");
 const { withActor } = require("../util/actor.util");
@@ -238,43 +245,58 @@ const update = async (
   return toMember(await findOrFail(id));
 };
 
-// GET /api/members/export/excel: file CSV (Excel mở được), cùng bộ lọc với danh sách
-const exportCsv = async (query = {}) => {
-  const columns = FIELDS_USER.filter((field) => field.inTable && !field.hidden);
-  const users = await db.User.findAll({
-    where: buildWhere(query),
-    include: [withPermission],
-    order: await toOrder(query.sort),
+const TEMPLATE_FILE = path.join(__dirname, "..", "templates", "danh-sach-thanh-vien.xlsx");
+const LOCKED_TONE = { fill: "FFF0F2F0", font: "FF7A857E" };
+const todayVN = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Ho_Chi_Minh" });
+const fmtDate = (iso) => iso.split("-").reverse().join("/");
+const rolesText = (roles) =>
+  (roles.length ? roles : [ACL_ROLE.NONE]).map((r) => ACL_ROLE_SHORT_LABEL[r] ?? r).join(", ");
+
+// Dòng phụ đề: bộ lọc đang dùng + số người + ngày xuất
+const filterText = ({ keyword, acl_role: aclRole, is_active: isActive }, count) =>
+  [
+    isActive === true ? "Đang hoạt động" : isActive === false ? "Đã khóa" : "Tất cả trạng thái",
+    aclRole ? `Quyền: ${ACL_ROLE_SHORT_LABEL[aclRole] ?? aclRole}` : "Tất cả quyền",
+    keyword ? `Từ khóa: "${keyword}"` : null,
+    `${count} thành viên`,
+    `xuất ngày ${fmtDate(todayVN())}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+// GET /api/members/export/excel: điền file mẫu src/templates/danh-sach-thanh-vien.xlsx, cùng bộ lọc với danh sách
+// Ô Excel ghi dạng chữ (không phải công thức) nên tên kiểu "=HYPERLINK(...)" không chạy được
+const exportXlsx = async (query = {}) => {
+  const users = toMember(
+    await db.User.findAll({
+      where: buildWhere(query),
+      include: [withPermission],
+      order: await toOrder(query.sort),
+    }),
+  );
+  const rows = users.map((u, i) => ({
+    ...u,
+    stt: i + 1,
+    role_label: rolesText(u.acl_roles),
+    status_label: u.is_active ? "Đang hoạt động" : "Đã khóa",
+    created_date: new Date(u.created_at).toLocaleDateString("sv-SE", { timeZone: "Asia/Ho_Chi_Minh" }),
+  }));
+
+  const wb = await loadTemplate(TEMPLATE_FILE);
+  // Dòng 4 là header, dòng 5/6 là mẫu dòng lẻ/chẵn
+  fillTemplateSheet(wb.getWorksheet("Thành viên"), {
+    key: USER_EXPORT.LIST,
+    fields: FIELDS_USER_EXPORT,
+    headerRow: 4,
+    styleRows: [5, 6],
+    texts: { A2: filterText(query, rows.length) },
+    rows,
+    cellTone: (field, row) => (field.name === "status_label" && !row.is_active ? LOCKED_TONE : undefined),
   });
-
-  const cell = (value) => {
-    if (value === null || value === undefined) return "";
-    const text =
-      value instanceof Date
-        ? value.toISOString()
-        : Array.isArray(value)
-          ? value.join("; ")
-          : String(value);
-    // Chặn công thức Excel (=, +, -, @) và thoát dấu ngoặc kép
-    const safe = /^[=+\-@]/.test(text) ? `'${text}` : text;
-    return `"${safe.replace(/"/g, '""')}"`;
+  return {
+    fileName: `danh-sach-thanh-vien-${todayVN()}.xlsx`,
+    buffer: await wb.xlsx.writeBuffer(),
   };
-
-  // Ô chọn (select / multiselect) xuất nhãn thay cho mã
-  const display = (field, value) => {
-    const options = field.select?.options;
-    if (!options) return value;
-    const label = (v) => options.find((o) => o.value === v)?.label ?? v;
-    return Array.isArray(value) ? value.map(label) : value;
-  };
-
-  const lines = [
-    columns.map((field) => cell(field.label)).join(","),
-    ...toMember(users).map((row) =>
-      columns.map((field) => cell(display(field, row[field.name]))).join(","),
-    ),
-  ];
-  return "\uFEFF" + lines.join("\r\n"); // BOM để Excel đọc đúng tiếng Việt
 };
 
-module.exports = { list, getById, create, update, exportCsv };
+module.exports = { list, getById, create, update, exportXlsx };

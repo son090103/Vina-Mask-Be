@@ -88,12 +88,18 @@ const toTaskWatchers = (userIds, event, payload) => {
   io.to([ROOM.TASK_VIEWERS, ...unique(userIds).map(ROOM.user)]).emit(event, payload);
 };
 
-// Sau khi đổi quyền / khóa tài khoản: bị khóa thì ngắt hết kết nối, đổi quyền thì vào / ra phòng xem việc
+// Sau khi đổi quyền / khóa tài khoản: đổi quyền thì vào / ra phòng xem việc;
+// bị khóa thì báo cho mọi tab của người đó (giao diện tự đăng xuất) rồi ngắt hết kết nối
 const syncUser = async (userId) => {
   if (!io) return;
   const sockets = io.in(ROOM.user(userId));
   const account = await loadAccount(userId);
-  if (!account?.is_active) return sockets.disconnectSockets(true);
+  if (!account?.is_active) {
+    io.to(ROOM.user(userId)).emit(SOCKET_EVENT.ACCOUNT_LOCKED, {
+      message: "Tài khoản của bạn đã bị khóa. Vui lòng liên hệ quản trị viên.",
+    });
+    return sockets.disconnectSockets(true);
+  }
   if (canSeeAllTasks(account.acl_roles)) sockets.socketsJoin(ROOM.TASK_VIEWERS);
   else sockets.socketsLeave(ROOM.TASK_VIEWERS);
 };

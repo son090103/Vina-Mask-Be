@@ -6,7 +6,6 @@ const { fillTemplateSheet, loadTemplate } = require("../util/xlsx-template.util"
 const { ACL_ROLE } = require("../../share/constants.js");
 const { isAllowed } = require("../../share/rules.js");
 const {
-  EVAL_PERIOD_OPTIONS,
   EVAL_VIEW_ALL_ROLES,
   EVAL_TONE_XLSX,
   evalPeriodRange,
@@ -69,6 +68,7 @@ et AS (
   LEFT JOIN ext ON ext.task_id = t.id
   LEFT JOIN last_ext le ON le.task_id = t.id
   WHERE t.deleted_at IS NULL
+    AND a.is_active
     AND t.original_due_date BETWEEN :from AND :to
     AND (CAST(:userId AS int) IS NULL OR t.assignee_id = CAST(:userId AS int))
 )
@@ -95,14 +95,15 @@ FROM et
 ORDER BY et.assignee_name, et.original_due_date, et.id
 `;
 
-// Người được đánh giá: có việc trong kỳ (kể cả đã khóa, để tra trách nhiệm),
-// hoặc đang hoạt động và không phải quản trị
+// Người được đánh giá: đang hoạt động (người đã khóa không hiện nữa),
+// có việc trong kỳ hoặc không phải quản trị
 const USERS_SQL = `
 SELECT u.id, u.full_name, u.job_title, u.is_active
 FROM users u
 WHERE (CAST(:userId AS int) IS NULL OR u.id = CAST(:userId AS int))
+  AND u.is_active
   AND (u.id IN (:assigneeIds)
-       OR (u.is_active AND NOT EXISTS (SELECT 1 FROM permissions p WHERE p.user_id = u.id AND p.acl_role = :admin)))
+       OR NOT EXISTS (SELECT 1 FROM permissions p WHERE p.user_id = u.id AND p.acl_role = :admin))
 `;
 
 const COUNT_KEYS = ["total", "completed", "on_time", "late_done", "overdue", "in_progress", "extended", "extended_bad"];
@@ -201,8 +202,7 @@ const exportXlsx = async (query, ctx) => {
     );
   }
 
-  const periodName = EVAL_PERIOD_OPTIONS.find((o) => o.value === query.period)?.label ?? "";
-  const subtitle = `${periodName} · ${range.label} · từ ${fmtDate(range.from)} đến ${fmtDate(range.to)} · xuất ngày ${fmtDate(today)}`;
+  const subtitle = `${range.label} · từ ${fmtDate(range.from)} đến ${fmtDate(range.to)} · xuất ngày ${fmtDate(today)}`;
   const wb = await loadTemplate(TEMPLATE_FILE);
 
   // Sheet "Tổng hợp": dòng 4 là header, dòng 5/6 là mẫu dòng lẻ/chẵn, dòng 8 là mẫu dòng tổng

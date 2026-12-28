@@ -3,6 +3,7 @@ export const SOCKET_EVENT = Object.freeze({
   NOTIFICATION_NEW: "notification:new",
   NOTIFICATION_READ: "notification:read",
   SESSION_EXPIRED: "session:expired",
+  ACCOUNT_LOCKED: "account:locked",
 });
 
 export const SOCKET_ERROR = Object.freeze({

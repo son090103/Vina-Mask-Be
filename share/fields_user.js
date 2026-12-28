@@ -9,6 +9,28 @@ export const ACL_ROLE_OPTIONS = Object.freeze([
   { value: ACL_ROLE.NONE, label: "Không có quyền" },
 ]);
 
+export const ACL_ROLE_SHORT_LABEL = Object.freeze({
+  [ACL_ROLE.ADMIN]: "Quản trị",
+  [ACL_ROLE.OPERATOR]: "Điều hành",
+  [ACL_ROLE.WRITER]: "Nhập liệu",
+  [ACL_ROLE.READER]: "Chỉ xem",
+  [ACL_ROLE.NONE]: "Không có quyền",
+});
+
+export const USER_EXPORT = Object.freeze({
+  LIST: "userList",
+});
+
+export const FIELDS_USER_EXPORT = Object.freeze([
+  { name: "stt", label: "STT", type: "number", export: { [USER_EXPORT.LIST]: "A" } },
+  { name: "full_name", label: "Họ và tên", type: "text", export: { [USER_EXPORT.LIST]: "B" } },
+  { name: "job_title", label: "Chức vụ", type: "text", export: { [USER_EXPORT.LIST]: "C" } },
+  { name: "email", label: "Email", type: "text", export: { [USER_EXPORT.LIST]: "D" } },
+  { name: "role_label", label: "Quyền", type: "text", export: { [USER_EXPORT.LIST]: "E" } },
+  { name: "status_label", label: "Trạng thái", type: "text", export: { [USER_EXPORT.LIST]: "F" } },
+  { name: "created_date", label: "Ngày tạo", type: "date", export: { [USER_EXPORT.LIST]: "G" } },
+]);
+
 /** @type {readonly import("./types").Field[]} */
 export const FIELDS_USER = Object.freeze([
   {

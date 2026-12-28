@@ -102,9 +102,15 @@ const orderBy = (sort) => {
 };
 
 // scope: { user, canSeeAll } — không có quyền xem tất cả thì chỉ thấy việc của mình
-const buildFilters = (query, scope, { withStatus = true, withAssignee = true } = {}) => {
+const buildFilters = (query, scope, { withStatus = true, withAssignee = true, activeOnly = true } = {}) => {
   const conditions = [];
   const replacements = {};
+
+  // Người phụ trách đã bị khóa (nghỉ việc): ẩn việc của họ khỏi danh sách
+  // (xem chi tiết 1 việc vẫn được, vd mở từ thông báo cũ)
+  if (activeOnly) {
+    conditions.push("EXISTS (SELECT 1 FROM users ua WHERE ua.id = b.assignee_id AND ua.is_active)");
+  }
 
   if (!scope.canSeeAll) {
     conditions.push("b.assignee_id = :me");
@@ -235,7 +241,7 @@ const list = async (query, scope) => {
 // GET /api/tasks/:id: kèm lịch sử gia hạn và tệp đính kèm.
 // Việc ngoài phạm vi được xem cũng báo 404 (không lộ là việc đó có tồn tại).
 const getById = async (id, scope) => {
-  const filters = buildFilters({}, scope);
+  const filters = buildFilters({}, scope, { activeOnly: false });
   const where = filters.where ? `${filters.where} AND b.id = :id` : "WHERE b.id = :id";
   const [task] = await select(`${BASE_CTE} SELECT ${SELECT_COLUMNS} FROM base b ${where}`, {
     ...filters.replacements,

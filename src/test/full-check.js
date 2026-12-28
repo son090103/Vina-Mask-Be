@@ -70,10 +70,13 @@ const form = async (m, u, t, fields, files = []) => {
 const connect = (token) =>
   new Promise((resolve) => {
     const s = io(URL, { auth: { token }, transports: ["websocket"], reconnection: false });
-    const got = { task: [], notif: [], read: [], expired: false, disconnected: false };
+    const got = { task: [], notif: [], read: [], expired: false, locked: null, disconnected: false };
     s.on("task:changed", (p) => got.task.push(p));
     s.on("notification:new", (p) => got.notif.push(p));
     s.on("notification:read", (p) => got.read.push(p));
+    s.on("account:locked", (p) => {
+      got.locked = p;
+    });
     s.on("session:expired", () => {
       got.expired = true;
     });
@@ -303,12 +306,29 @@ const run = async (pg) => {
   const inj = await call("POST", "/members", tok.admin, { full_name: '=HYPERLINK("http://x")', email: "inj@t.local", password: "Passw0rd!", job_title: "Kế toán" });
   check("tạo kèm chức vụ", inj.status === 201 && inj.body.data.job_title === "Kế toán", inj.body);
   const injId = inj.body.data.id;
-  const csvR = await raw("GET", "/members/export/excel", tok.admin);
-  const csvBytes = Buffer.from(await csvR.arrayBuffer());
-  const csv = csvBytes.toString("utf8");
-  check("xuất CSV 200 + BOM", csvR.status === 200 && csvBytes[0] === 0xef && csvBytes[1] === 0xbb && csvBytes[2] === 0xbf, csvR.status);
-  check("CSV chặn công thức Excel", csv.includes(`"'=HYPERLINK(""http://x"")"`), csv.split("\r\n").find((l) => l.includes("HYPERLINK")));
-  check("WRITER xuất CSV -> 403", (await raw("GET", "/members/export/excel", tok.wr)).status === 403);
+  const mxR = await raw("GET", "/members/export/excel?keyword=HYPERLINK", tok.admin);
+  const mx = { status: mxR.status, type: mxR.headers.get("content-type") };
+  try {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Buffer.from(await mxR.arrayBuffer()));
+    const ws = wb.getWorksheet("Thành viên");
+    mx.header = [1, 2, 3, 4, 5, 6, 7].map((c) => ws.getRow(4).getCell(c).text);
+    mx.subtitle = ws.getCell("A2").text;
+    mx.name = ws.getCell("B5").value;
+    mx.role = ws.getCell("E5").text;
+    mx.status = ws.getCell("F5").text;
+    mx.date = ws.getCell("G5").value;
+    mx.next = ws.getCell("B6").value;
+    mx.page = ws.pageSetup;
+  } catch (e) {
+    mx.error = e.message;
+  }
+  check("xuất Excel thành viên -> xlsx theo mẫu", mxR.status === 200 && mx.type?.includes("spreadsheetml") && mx.header?.join("|") === "STT|Họ và tên|Chức vụ|Email|Quyền|Trạng thái|Ngày tạo", mx);
+  check("Excel thành viên: đúng bộ lọc, 1 dòng", mx.name === '=HYPERLINK("http://x")' && mx.next === null && mx.subtitle?.includes("1 thành viên") && mx.subtitle?.includes('Từ khóa: "HYPERLINK"'), mx);
+  check("Excel thành viên: tên dạng công thức ghi thành chữ", typeof mx.name === "string", mx.name);
+  check("Excel thành viên: quyền nhãn ngắn, trạng thái, ngày", mx.role === "Chỉ xem" && mx.status === "Đang hoạt động" && mx.date instanceof Date, mx);
+  check("Excel thành viên: khổ ngang A4, vừa 1 trang ngang", mx.page?.orientation === "landscape" && mx.page?.paperSize === 9 && mx.page?.fitToWidth === 1 && mx.page?.fitToHeight === 0, mx.page);
+  check("WRITER xuất Excel thành viên -> 403", (await raw("GET", "/members/export/excel", tok.wr)).status === 403);
   const cl = await call("PUT", `/members/${injId}`, tok.admin, { job_title: "" });
   check("xóa trắng chức vụ -> null", cl.body.data?.job_title === null, cl.body);
   const pw = await call("PUT", `/members/${injId}`, tok.admin, { password: "NewPassw0rd!" });
@@ -491,14 +511,22 @@ const run = async (pg) => {
   const exPrev = await raw("GET", `/evaluations/export/excel?period=MONTH&date=${prev}`, tok.admin);
   const buf = Buffer.from(await exPrev.arrayBuffer());
   let sheets = [];
+  const evx = {};
   try {
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(buf);
     sheets = wb.worksheets.map((w) => w.name);
+    const ws = wb.getWorksheet("Tổng hợp");
+    evx.header = ["D", "E", "F", "G", "H"].map((c) => ws.getCell(`${c}4`).text);
+    evx.subtitle = ws.getCell("A2").text;
+    evx.pages = wb.worksheets.map((w) => [w.pageSetup.orientation, w.pageSetup.paperSize, w.pageSetup.fitToWidth, w.pageSetup.printTitlesRow]);
   } catch (e) {
     sheets = ["LỖI " + e.message];
   }
   check("xuất Excel kỳ đã qua -> file xlsx đọc được", exPrev.status === 200 && sheets.includes("Tổng hợp") && sheets.includes("Chi tiết"), { status: exPrev.status, sheets });
+  check("Excel đánh giá: header viết hoa chữ đầu", evx.header?.every((t) => t[0] === t[0].toUpperCase()) && evx.header.includes("Trễ / không hoàn thành"), evx.header);
+  check("Excel đánh giá: phụ đề không lặp tên kỳ", /^Tháng \d+\/\d{4} · từ /.test(evx.subtitle ?? ""), evx.subtitle);
+  check("Excel đánh giá: khổ ngang A4, lặp dòng header khi in", evx.pages?.length === 2 && evx.pages.every((p) => p.join() === "landscape,9,1,4:4"), evx.pages);
   check("READER xuất Excel -> 403", (await raw("GET", `/evaluations/export/excel?period=MONTH&date=${prev}`, tok.rd)).status === 403);
 
   // ================= REALTIME & THÔNG BÁO
@@ -554,10 +582,16 @@ const run = async (pg) => {
   const noSelf = (await pg.query("SELECT count(*)::int n FROM notifications WHERE user_id = actor_id")).rows[0].n;
   check("không có thông báo tự gửi cho chính mình", noSelf === 0, noSelf);
 
+  const vicTask = (await call("POST", "/tasks", tok.admin, T({ title: "Việc của người sắp nghỉ", assignee_id: vic.id }))).body.data.id;
   const vs = await connect((await call("POST", "/auth/login", null, { email: "vic@t.local", password: "Passw0rd!" })).body.data.accessToken);
   await call("PUT", `/members/${vic.id}`, tok.admin, { is_active: false });
   await sleep(400);
   check("khóa tài khoản -> socket bị ngắt", vs.got.disconnected);
+  check("khóa tài khoản -> báo account:locked trước khi ngắt (giao diện tự đăng xuất)", Boolean(vs.got.locked?.message), vs.got.locked);
+  const afterLock = (await call("GET", "/tasks?limit=100&keyword=" + encodeURIComponent("người sắp nghỉ"), tok.admin)).body.data;
+  check("người đã khóa: việc của họ không còn trong danh sách công việc", afterLock.rows.length === 0 && !afterLock.by_assignee.some((a) => a.assignee_id === vic.id), afterLock.rows.map((r) => r.title));
+  check("người đã khóa: không còn trong trang Đánh giá", !(await call("GET", `/evaluations?period=MONTH&date=${TODAY}`, tok.admin)).body.data.rows.some((r) => r.id === vic.id));
+  check("người đã khóa: vẫn mở được chi tiết việc cũ (vd từ thông báo)", (await call("GET", `/tasks/${vicTask}`, tok.admin)).status === 200);
   vs.s.close();
   await call("PUT", `/members/${ids.rd}`, tok.admin, { acl_roles: [] });
   clear(c.rd);

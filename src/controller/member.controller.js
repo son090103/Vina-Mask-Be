@@ -31,11 +31,10 @@ const update = async (req, res) => {
 // GET /api/members/export/excel
 const exportExcel = async (req, res) => {
   const query = memberValidation.listQuery(req.query);
-  const csv = await memberService.exportCsv(query);
-  const date = new Date().toISOString().slice(0, 10);
-  res.setHeader("Content-Type", "text/csv; charset=utf-8");
-  res.setHeader("Content-Disposition", `attachment; filename="thanh-vien-${date}.csv"`);
-  res.send(csv);
+  const { fileName, buffer } = await memberService.exportXlsx(query);
+  res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
+  res.send(Buffer.from(buffer));
 };
 
 module.exports = { list, getById, create, update, exportExcel };
