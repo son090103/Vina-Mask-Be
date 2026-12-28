@@ -1,4 +1,5 @@
 const { z } = require("zod");
+const { httpError } = require("../util/http-error");
 const {
   parse,
   fieldsSchema,
@@ -136,7 +137,16 @@ const id = (params) => parse(idParamSchema, params).id;
 const fileParams = (params) => parse(fileParamsSchema, params);
 const listQuery = (query) => parse(listQuerySchemaTask, query);
 const create = (body) => parse(createSchema, body);
-const update = (body) => parse(updateSchema, body);
+// Sửa chỉ được các ô inForm "both" / "update" (tên công việc, người phụ trách); gửi ô khác -> 400
+const EDITABLE = FIELDS_TASK.filter((f) => !f.readonly && ["both", "update"].includes(f.inForm));
+const update = (body) => {
+  const locked = Object.keys(body ?? {}).filter((k) => !EDITABLE.some((f) => f.name === k));
+  if (locked.length) {
+    const message = `Chỉ được sửa ${EDITABLE.map((f) => f.label.toLowerCase()).join(" và ")}`;
+    throw httpError(400, message, Object.fromEntries(locked.map((k) => [k, message])));
+  }
+  return parse(updateSchema, body);
+};
 const status = (body) => parse(statusSchema, body);
 const extend = (body) => parse(extendSchema, body);
 const review = (body) => parse(reviewSchema, body);

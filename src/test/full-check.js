@@ -412,9 +412,15 @@ const run = async (pg) => {
   sec("Công việc – sửa / trạng thái / nộp bài / duyệt");
   const fut = (await call("POST", "/tasks", tok.admin, T({ title: "Tương lai", start_date: add(TODAY, 2), original_due_date: add(TODAY, 6) }))).body.data;
   check("ngày giao tương lai -> Chưa bắt đầu", fut.status === "TODO", fut.status);
-  check("WRITER sửa việc", (await call("PUT", `/tasks/${fut.id}`, tok.wr, { description: "mô tả" })).status === 200);
-  check("READER sửa việc -> 403", (await call("PUT", `/tasks/${fut.id}`, tok.rd, { description: "x" })).status === 403);
-  check("sửa ngày giao sau hạn -> 400", (await call("PUT", `/tasks/${fut.id}`, tok.admin, { start_date: add(TODAY, 30) })).status === 400);
+  check("WRITER sửa việc", (await call("PUT", `/tasks/${fut.id}`, tok.wr, { title: "Tương lai" })).status === 200);
+  check("READER sửa việc -> 403", (await call("PUT", `/tasks/${fut.id}`, tok.rd, { title: "x" })).status === 403);
+  for (const [k, v] of [["start_date", add(TODAY, 1)], ["description", "mô tả"], ["period_type", "WEEK"]]) {
+    const r = await call("PUT", `/tasks/${fut.id}`, tok.admin, { title: "Tương lai", [k]: v });
+    check(`sửa ${k} -> 400 (chỉ sửa tên, người phụ trách)`, r.status === 400 && r.body.errors?.[k] && r.body.message === "Chỉ được sửa tên công việc và người phụ trách", r.body);
+  }
+  const reasg = await call("PUT", `/tasks/${fut.id}`, tok.admin, { assignee_id: ids.op });
+  check("đổi người phụ trách được", reasg.status === 200 && reasg.body.data.assignee_id === ids.op, reasg.body);
+  await call("PUT", `/tasks/${fut.id}`, tok.admin, { assignee_id: ids.wr });
   check("sửa body rỗng -> 400", (await call("PUT", `/tasks/${fut.id}`, tok.admin, {})).status === 400);
   const ruE = await call("PUT", `/tasks/${fut.id}`, tok.admin, { original_due_date: add(TODAY, 20) });
   const afterDue = (await call("GET", `/tasks/${fut.id}`, tok.admin)).body.data.original_due_date;
@@ -564,6 +570,15 @@ const run = async (pg) => {
   await call("PUT", `/tasks/${noneTask}`, tok.admin, { title: "Việc của none (sửa)" });
   await sleep(400);
   check("người không quyền vẫn nhận realtime + thông báo việc của mình", c.none.got.task.length === 1 && c.none.got.notif.some((x) => x.notification.type === "TASK_UPDATED"), c.none.got);
+  const rtDel = (await call("POST", "/tasks", tok.admin, T({ title: "Realtime xóa", start_date: add(TODAY, 1), original_due_date: add(TODAY, 4) }))).body.data.id;
+  await sleep(400);
+  clear(...Object.values(c));
+  await call("DELETE", `/tasks/${rtDel}`, tok.admin);
+  await sleep(400);
+  check("xóa việc: mọi người xem chung nhận task:changed DELETED", ["admin", "op", "wr", "rd"].every((n) => c[n].got.task.some((p) => p.id === rtDel && p.action === "DELETED")), Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v.got.task])));
+  check("xóa việc: người phụ trách nhận thông báo 'đã xóa'", c.wr.got.notif.some((x) => x.notification.type === "TASK_DELETED" && x.notification.task_id === rtDel), c.wr.got.notif);
+  check("xóa việc: biến mất khỏi danh sách", !(await call("GET", `/tasks?limit=100`, tok.wr)).body.data.rows.some((r) => r.id === rtDel));
+  clear(...Object.values(c));
   const nl = await call("GET", "/notifications", tok.wr);
   check("API thông báo: danh sách + số chưa đọc", nl.status === 200 && nl.body.data.unread > 0 && nl.body.data.rows.length > 0, nl.body);
   check("trang mặc định tối đa 15", nl.body.data.rows.length <= 15);

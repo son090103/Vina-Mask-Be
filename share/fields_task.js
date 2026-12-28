@@ -183,7 +183,7 @@ export const FIELDS_TASK = Object.freeze([
     type: "textarea",
     maxLength: 5000,
     inTable: false,
-    inForm: "both",
+    inForm: "create",
   },
   {
     name: "assignee_id",
@@ -202,7 +202,7 @@ export const FIELDS_TASK = Object.freeze([
     select: { mode: SELECT_FIELD_MODE.ARRAY, options: TASK_PERIOD_OPTIONS },
     defaultValue: TASK_PERIOD.DAY,
     inTable: true,
-    inForm: "both",
+    inForm: "create",
   },
   {
     name: "start_date",
@@ -210,7 +210,7 @@ export const FIELDS_TASK = Object.freeze([
     type: "date",
     required: true,
     inTable: true,
-    inForm: "both",
+    inForm: "create",
   },
   {
     name: "original_due_date",
