@@ -525,6 +525,14 @@ const run = async (pg) => {
   const opOwn = (await call("POST", "/tasks", tok.op, T({ title: "Việc của op", assignee_id: ids.op }))).body.data.id;
   await setSt("op", "DOING", opOwn);
   check("OPERATOR hoàn thành vẫn phải đợi duyệt", (await setSt("op", "DONE", opOwn)).body.data?.stage === "PENDING");
+  const stuck = (await call("POST", "/tasks", tok.admin, T({ title: "Admin kẹt đợi duyệt", assignee_id: ids.admin }))).body.data.id;
+  await pg.query("UPDATE tasks SET completed_at = now() WHERE id = $1", [stuck]);
+  const stageOf = async (id) => (await call("GET", `/tasks/${id}`, tok.admin)).body.data;
+  const stuckBefore = (await stageOf(stuck)).stage;
+  await require("../../migrations/20261231090000-confirm-admin-pending-tasks.js").up({ sequelize: { query: (sql) => pg.query(sql) } });
+  const stuckAfter = await stageOf(stuck);
+  check("migration: việc ADMIN kẹt đợi duyệt -> đã xác nhận", stuckBefore === "PENDING" && stuckAfter.stage === "APPROVED" && stuckAfter.reviewed_by === ids.admin && Boolean(stuckAfter.reviewed_at), [stuckBefore, stuckAfter]);
+  check("migration: không đụng việc đợi duyệt của người khác", (await stageOf(opOwn)).stage === "PENDING");
 
   sec("Đồng thời");
   for (let round = 1; round <= 3; round++) {
