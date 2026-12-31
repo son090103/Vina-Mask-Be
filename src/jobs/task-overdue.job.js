@@ -3,7 +3,7 @@ const db = require("../../models");
 const taskEvents = require("../service/task-events.service");
 const { NOTIFICATION_TYPE, OVERDUE_NOTIFY_WINDOW_DAYS } = require("../../share/notifications.js");
 
-// Vài phút kiểm tra 1 lần: việc chưa xong mà đã qua 10:00 (giờ VN) ngày hạn hiện tại (đã tính gia hạn)
+// Vài phút kiểm tra 1 lần: việc chưa xong mà đã hết ngày hạn hiện tại (24:00 giờ VN, đã tính gia hạn)
 // -> báo người phụ trách + người quản lý + người giao việc, mỗi hạn 1 lần
 // (đã có thông báo quá hạn tạo sau hạn đó và sau lần gia hạn cuối thì bỏ qua; gia hạn rồi lại trễ thì báo lần nữa).
 // Chỉ xét hạn trong OVERDUE_NOTIFY_WINDOW_DAYS ngày gần nhất để lần chạy đầu không báo dồn việc trễ cũ.
@@ -17,7 +17,7 @@ WITH ext AS (
 due AS (
   SELECT t.id, t.title, t.assignee_id, t.assigned_by, a.full_name AS assignee_name,
          COALESCE(ext.last_due, t.original_due_date) AS due_date,
-         (COALESCE(ext.last_due, t.original_due_date) + TIME '10:00') AT TIME ZONE 'Asia/Ho_Chi_Minh' AS deadline,
+         (COALESCE(ext.last_due, t.original_due_date) + TIME '24:00') AT TIME ZONE 'Asia/Ho_Chi_Minh' AS deadline,
          ext.last_extended_at
   FROM tasks t
   JOIN users a ON a.id = t.assignee_id

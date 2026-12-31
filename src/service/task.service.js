@@ -19,7 +19,7 @@ const { QueryTypes } = db.Sequelize;
 // Công việc đang có (chưa xóa mềm) kèm các cột tính sẵn:
 //   due_date        hạn hiện tại = lần gia hạn cuối, chưa gia hạn thì là hạn ban đầu
 //   status          TODO | DOING | EXTENDED | LATE | DONE (giống giao diện):
-//                   xong -> DONE; quá 10:00 sáng (giờ VN) ngày hạn -> LATE;
+//                   xong -> DONE; hết ngày hạn (giờ VN) -> LATE;
 //                   người phụ trách đã bấm bắt đầu -> DOING (manual_status); bị trả lại -> DOING (làm tiếp);
 //                   đã gia hạn -> EXTENDED; còn lại -> TODO (tới ngày giao cũng không tự chuyển sang DOING)
 const BASE_CTE = `
@@ -45,7 +45,7 @@ base AS (
     t.created_at, t.updated_at,
     CASE
       WHEN t.completed_at IS NOT NULL THEN 'DONE'
-      WHEN vn.now_local > COALESCE(ext.last_due, t.original_due_date) + TIME '10:00' THEN 'LATE'
+      WHEN vn.now_local > COALESCE(ext.last_due, t.original_due_date) + TIME '24:00' THEN 'LATE'
       WHEN t.manual_status IS NOT NULL THEN t.manual_status
       WHEN t.approval_status = 'REJECTED' THEN 'DOING'
       WHEN COALESCE(ext.total, 0) > 0 THEN 'EXTENDED'
@@ -55,7 +55,7 @@ base AS (
     CASE
       WHEN t.approval_status = 'APPROVED' THEN 'APPROVED'
       WHEN t.completed_at IS NOT NULL THEN 'PENDING'
-      WHEN vn.now_local > COALESCE(ext.last_due, t.original_due_date) + TIME '10:00' THEN 'LATE'
+      WHEN vn.now_local > COALESCE(ext.last_due, t.original_due_date) + TIME '24:00' THEN 'LATE'
       -- manual_status TODO: vừa chuyển cho người khác, làm lại từ đầu dù trước đó đã gia hạn
       WHEN t.manual_status = 'TODO' THEN 'TODO'
       WHEN COALESCE(ext.total, 0) > 0 THEN 'EXTENDED'

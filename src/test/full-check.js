@@ -482,6 +482,9 @@ const run = async (pg) => {
   const hist = (await pg.query("SELECT count(*)::int n FROM change_history WHERE ref_table='tasks' AND ref_id=$1", [String(dTask)])).rows[0].n;
   check("lịch sử thay đổi ghi lại thêm + xóa", hist >= 2, hist);
 
+  const dueToday = (await call("POST", "/tasks", tok.admin, T({ title: "Hạn hôm nay", original_due_date: TODAY }))).body.data;
+  check("hạn hôm nay: chưa quá hạn cho tới hết ngày", dueToday.status === "TODO", dueToday.status);
+
   sec("Chuyển giao & việc của ADMIN");
   const mv = (await call("POST", "/tasks", tok.admin, T({ title: "Chuyển giao" }))).body.data;
   check("ADMIN giao việc bắt đầu hôm nay -> Chưa bắt đầu", mv.status === "TODO" && mv.stage === "TODO", mv);
@@ -592,6 +595,16 @@ const run = async (pg) => {
   check("Excel đánh giá: header viết hoa chữ đầu", evx.header?.every((t) => t[0] === t[0].toUpperCase()) && evx.header.includes("Trễ / không hoàn thành"), evx.header);
   check("Excel đánh giá: phụ đề không lặp tên kỳ", /^Tháng \d+\/\d{4} · từ /.test(evx.subtitle ?? ""), evx.subtitle);
   check("Excel đánh giá: khổ ngang A4, lặp dòng header khi in", evx.pages?.length === 2 && evx.pages.every((p) => p.join() === "landscape,9,1,4:4"), evx.pages);
+  // Mốc trễ = hết ngày hạn (giờ VN): xong 23:30 ngày hạn là đúng hạn, 00:30 hôm sau là trễ
+  const yday = add(TODAY, -1);
+  const evalOfWr = async () => (await call("GET", `/evaluations?period=MONTH&date=${yday}`, tok.admin)).body.data.rows.find((r) => r.id === ids.wr) ?? { on_time: 0, late_done: 0 };
+  const evBefore = await evalOfWr();
+  for (const [title, at] of [["Xong 23:30 ngày hạn", `${yday}T23:30:00+07:00`], ["Xong 00:30 hôm sau", `${TODAY}T00:30:00+07:00`]]) {
+    const id = (await call("POST", "/tasks", tok.admin, T({ title, start_date: add(TODAY, -4), original_due_date: yday }))).body.data.id;
+    await pg.query("UPDATE tasks SET completed_at = $2 WHERE id = $1", [id, at]);
+  }
+  const evAfter = await evalOfWr();
+  check("đánh giá: xong trước 24:00 ngày hạn là đúng hạn, sau đó là trễ", evAfter.on_time - evBefore.on_time === 1 && evAfter.late_done - evBefore.late_done === 1, [evBefore, evAfter]);
   check("READER xuất Excel -> 403", (await raw("GET", `/evaluations/export/excel?period=MONTH&date=${prev}`, tok.rd)).status === 403);
 
   // ================= REALTIME & THÔNG BÁO

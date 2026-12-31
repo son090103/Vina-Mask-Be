@@ -158,12 +158,12 @@ const reviewed = (task, { decision, note }, actor) =>
 const overdue = (task) =>
   run("overdue", async () => {
     broadcast(task, TASK_CHANGE.OVERDUE, null);
-    const due = `10:00 ${formatDate(task.due_date)}`;
+    const due = `23:59 ${formatDate(task.due_date)}`;
     await notification.send([task.assignee_id], {
       type: TYPE.TASK_OVERDUE,
       taskId: task.id,
       title: `Việc ${quote(task.title)} của bạn đã quá hạn (hạn ${due})`,
-      body: "Hãy hoàn thành hoặc báo người giao việc để được gia hạn",
+      body: "Hãy báo người giao việc để được gia hạn",
     });
     const others = (await watchers(task)).filter((id) => id !== task.assignee_id);
     await notification.send(others, {

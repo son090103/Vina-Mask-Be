@@ -30,7 +30,7 @@ const fmtDate = (iso) => (iso ? iso.split("-").reverse().join("/") : "");
 /*
   Quy tắc đếm (các việc có HẠN BAN ĐẦU nằm trong kỳ, bỏ việc đã xóa). Số liệu tính tới thời điểm hiện tại.
   - Hạn tính: gia hạn HỢP LÝ (hoặc chưa phân loại) thì lấy hạn mới nhất; gia hạn BẤT HỢP LÝ
-    không được dời hạn -> vẫn tính theo hạn trước đó. Mốc trễ giống trang công việc: 10:00 ngày hạn.
+    không được dời hạn -> vẫn tính theo hạn trước đó. Mốc trễ giống trang công việc: hết ngày hạn (24:00, giờ VN).
   - Đã xong: có completed_at và không bị admin trả lại (REJECTED).
   - Xong trễ: thời điểm hoàn thành sau hạn tính điểm.
   - Trễ / không hoàn thành = xong trễ + chưa xong mà đã qua hạn tính điểm.
@@ -58,7 +58,7 @@ et AS (
   SELECT
     t.*, a.full_name AS assignee_name, vn.now_local,
     ext.last_due, COALESCE(ext.ext_count, 0) AS ext_count, COALESCE(ext.ext_bad, 0) AS ext_bad,
-    GREATEST(t.original_due_date, COALESCE(ext.ok_due, t.original_due_date)) + TIME '10:00' AS deadline,
+    GREATEST(t.original_due_date, COALESCE(ext.ok_due, t.original_due_date)) + TIME '24:00' AS deadline,
     (t.completed_at IS NOT NULL AND t.approval_status <> 'REJECTED') AS done,
     t.completed_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS done_local,
     le.reason AS last_reason
