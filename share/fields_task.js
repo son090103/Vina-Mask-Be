@@ -147,7 +147,8 @@ export const nextSelfStatus = (task) => {
   const notStarted =
     task.stage === TASK_STAGE.TODO ||
     (task.stage === TASK_STAGE.EXTENDED &&
-      task.manual_status === TASK_STATUS.TODO);
+      task.manual_status !== TASK_STATUS.DOING &&
+      task.approval_status !== "REJECTED");
   return notStarted ? TASK_STATUS.DOING : TASK_STATUS.DONE;
 };
 

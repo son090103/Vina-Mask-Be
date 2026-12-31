@@ -12,6 +12,7 @@ const {
   TASK_FILE_RULES,
   nextSelfStatus,
 } = require("../../share/fields_task.js");
+const { ACL_ROLE } = require("../../share/constants.js");
 
 const { QueryTypes } = db.Sequelize;
 
@@ -19,8 +20,8 @@ const { QueryTypes } = db.Sequelize;
 //   due_date        hạn hiện tại = lần gia hạn cuối, chưa gia hạn thì là hạn ban đầu
 //   status          TODO | DOING | EXTENDED | LATE | DONE (giống giao diện):
 //                   xong -> DONE; quá 10:00 sáng (giờ VN) ngày hạn -> LATE;
-//                   người phụ trách tự chọn (bắt đầu / chưa bắt đầu) -> manual_status;
-//                   đã gia hạn -> EXTENDED; tới ngày bắt đầu -> DOING; chưa tới -> TODO
+//                   người phụ trách đã bấm bắt đầu -> DOING (manual_status); bị trả lại -> DOING (làm tiếp);
+//                   đã gia hạn -> EXTENDED; còn lại -> TODO (tới ngày giao cũng không tự chuyển sang DOING)
 const BASE_CTE = `
 WITH vn AS (
   SELECT (now() AT TIME ZONE 'Asia/Ho_Chi_Minh') AS now_local
@@ -46,8 +47,8 @@ base AS (
       WHEN t.completed_at IS NOT NULL THEN 'DONE'
       WHEN vn.now_local > COALESCE(ext.last_due, t.original_due_date) + TIME '10:00' THEN 'LATE'
       WHEN t.manual_status IS NOT NULL THEN t.manual_status
+      WHEN t.approval_status = 'REJECTED' THEN 'DOING'
       WHEN COALESCE(ext.total, 0) > 0 THEN 'EXTENDED'
-      WHEN vn.now_local::date >= t.start_date THEN 'DOING'
       ELSE 'TODO'
     END AS status,
     -- Giai đoạn (Share TASK_STAGE): đã duyệt / đợi duyệt / quá hạn / đã gia hạn / đang làm / chưa bắt đầu
@@ -55,9 +56,11 @@ base AS (
       WHEN t.approval_status = 'APPROVED' THEN 'APPROVED'
       WHEN t.completed_at IS NOT NULL THEN 'PENDING'
       WHEN vn.now_local > COALESCE(ext.last_due, t.original_due_date) + TIME '10:00' THEN 'LATE'
+      -- manual_status TODO: vừa chuyển cho người khác, làm lại từ đầu dù trước đó đã gia hạn
+      WHEN t.manual_status = 'TODO' THEN 'TODO'
       WHEN COALESCE(ext.total, 0) > 0 THEN 'EXTENDED'
       WHEN t.manual_status IS NOT NULL THEN t.manual_status
-      WHEN vn.now_local::date >= t.start_date THEN 'DOING'
+      WHEN t.approval_status = 'REJECTED' THEN 'DOING'
       ELSE 'TODO'
     END AS stage
   FROM tasks t
@@ -134,7 +137,7 @@ const buildFilters = (query, scope, { withStatus = true, withAssignee = true, ac
     conditions.push("b.assignee_id = :self");
     replacements.self = scope.user.id;
   }
-  // Trang "Công việc công ty": việc của người khác
+  // Chỉ việc của người khác
   if (query.exclude_me) {
     conditions.push("b.assignee_id <> :self");
     replacements.self = scope.user.id;
@@ -297,8 +300,12 @@ const getFile = async (id, fileId, scope) => {
 };
 
 // Người nhận phải là tài khoản đang hoạt động
-const assertAssignee = async (assigneeId) => {
-  const user = await db.User.findOne({ where: { id: assigneeId, is_active: true }, attributes: ["id"] });
+const assertAssignee = async (assigneeId, transaction) => {
+  const user = await db.User.findOne({
+    where: { id: assigneeId, is_active: true },
+    attributes: ["id"],
+    transaction,
+  });
   if (!user) {
     const message = "Người phụ trách không tồn tại hoặc đã bị khóa";
     throw httpError(400, message, { assignee_id: message });
@@ -310,6 +317,39 @@ const findOpenTask = async (id) => {
   if (!task) throw httpError(404, "Không tìm thấy công việc");
   return task;
 };
+
+// Đọc lại và khóa dòng task trong transaction: 2 thao tác cùng lúc thì người sau thấy đúng trạng thái mới
+const lockOpenTask = async (id, transaction) => {
+  const task = await db.Task.findOne({
+    where: { id, deleted_at: null },
+    transaction,
+    lock: transaction.LOCK.UPDATE,
+  });
+  if (!task) throw httpError(404, "Không tìm thấy công việc");
+  return task;
+};
+
+// Việc của ADMIN không cần duyệt
+const isAdmin = async (userId, transaction) =>
+  (
+    await select(
+      "SELECT 1 FROM permissions WHERE user_id = :userId AND acl_role = :role LIMIT 1",
+      { userId, role: ACL_ROLE.ADMIN },
+      transaction,
+    )
+  ).length > 0;
+
+// Chuyển việc cho người khác: người nhận bắt đầu lại từ đầu (chưa bắt đầu, chưa nộp, chưa duyệt).
+// Tệp đã nộp vẫn giữ để người nhận tham khảo; dữ liệu cũ nằm trong change_history
+const RESET_FOR_NEW_ASSIGNEE = Object.freeze({
+  manual_status: TASK_STATUS.TODO,
+  completed_at: null,
+  completion_note: null,
+  approval_status: APPROVAL_STATUS.NONE,
+  reviewed_by: null,
+  reviewed_at: null,
+  review_note: null,
+});
 
 const formatDate = (iso) => iso.split("-").reverse().join("/");
 
@@ -329,23 +369,20 @@ const create = async (body, user, files = []) => {
   return created;
 };
 
-// PUT /api/tasks/:id: sửa tên, mô tả, người phụ trách, loại, ngày bắt đầu
+// PUT /api/tasks/:id: sửa tên, người phụ trách (validation chặn các ô khác)
 const update = async (id, body, user) => {
-  const task = await findOpenTask(id);
+  const before = await withActor(user.id, async (transaction) => {
+    const task = await lockOpenTask(id, transaction);
+    if (task.approval_status === APPROVAL_STATUS.APPROVED) {
+      throw httpError(409, "Công việc đã được duyệt, không sửa được nữa");
+    }
+    const transferred = Boolean(body.assignee_id) && body.assignee_id !== task.assignee_id;
+    if (transferred) await assertAssignee(body.assignee_id, transaction);
 
-  if (task.approval_status === APPROVAL_STATUS.APPROVED) {
-    throw httpError(409, "Công việc đã được duyệt, không sửa được nữa");
-  }
-  if (body.start_date && body.start_date > task.original_due_date) {
-    const message = `Ngày giao task phải trước hoặc bằng hạn ban đầu (${formatDate(task.original_due_date)})`;
-    throw httpError(400, message, { start_date: message });
-  }
-  if (body.assignee_id && body.assignee_id !== task.assignee_id) {
-    await assertAssignee(body.assignee_id);
-  }
-
-  const before = { ...task.get({ plain: true }) }; // sao chép: get() trả về chính dataValues, update sẽ ghi đè
-  await withActor(user.id, (transaction) => task.update(body, { transaction }));
+    const old = { ...task.get({ plain: true }) }; // sao chép: get() trả về chính dataValues, update sẽ ghi đè
+    await task.update(transferred ? { ...body, ...RESET_FOR_NEW_ASSIGNEE } : body, { transaction });
+    return old;
+  });
   const updated = await getById(id, { user, canSeeAll: true });
   taskEvents.updated(before, updated, body, user);
   return updated;
@@ -363,7 +400,7 @@ const remove = async (id, user) => {
 };
 
 // PATCH /api/tasks/:id/status: chỉ người phụ trách tự cập nhật việc của mình
-//   TODO: chưa bắt đầu | DOING: bắt đầu làm | DONE: hoàn thành (chuyển sang chờ duyệt)
+//   DOING: bắt đầu làm | DONE: hoàn thành (chuyển sang chờ duyệt; việc của ADMIN thì xong luôn, không cần duyệt)
 //   Hoàn thành có thể kèm ghi chú + tệp kết quả (kind RESULT) cho người duyệt xem
 const updateStatus = async (id, status, user, { note, files = [] } = {}) => {
   const task = await findOpenTask(id);
@@ -399,8 +436,16 @@ const updateStatus = async (id, status, user, { note, files = [] } = {}) => {
     ? { completed_at: task.completed_at ?? new Date(), manual_status: null, completion_note: note || null }
     : { completed_at: null, manual_status: status };
   await withActor(user.id, async (transaction) => {
-    await task.update(values, { transaction });
+    const locked = await lockOpenTask(id, transaction);
+    if (locked.assignee_id !== user.id || locked.approval_status !== task.approval_status) {
+      throw httpError(409, "Công việc vừa được người khác thay đổi, hãy tải lại trang");
+    }
+    await locked.update(values, { transaction });
     if (files.length) await saveFiles(id, files, TASK_FILE_KIND.RESULT, transaction);
+    // Trigger chỉ cho duyệt việc đang PENDING nên phải là bước riêng, sau khi đã hoàn thành
+    if (done && (await isAdmin(user.id, transaction))) {
+      await locked.update({ approval_status: APPROVAL_STATUS.APPROVED }, { transaction });
+    }
   });
   const saved = await getById(id, { user, canSeeAll: true });
   taskEvents.statusChanged(saved, status, user);
@@ -416,13 +461,18 @@ const extend = async (id, { new_due_date: newDue, reason, reason_type: reasonTyp
     const message = `Hạn mới phải sau hạn hiện tại (${formatDate(task.due_date)})`;
     throw httpError(400, message, { new_due_date: message });
   }
-  await withActor(user.id, (transaction) =>
-    db.sequelize.query(
+  await withActor(user.id, async (transaction) => {
+    await db.sequelize.query(
       `INSERT INTO task_extensions (task_id, new_due_date, reason, reason_type)
        VALUES (:id, :newDue, :reason, :reasonType)`,
       { replacements: { id, newDue, reason, reasonType }, transaction },
-    ),
-  );
+    );
+    // Bỏ dấu "vừa chuyển người" để việc hiện ở giai đoạn Đã gia hạn (vẫn phải bấm bắt đầu)
+    await db.Task.update(
+      { manual_status: null },
+      { where: { id, manual_status: TASK_STATUS.TODO }, transaction },
+    );
+  });
   const saved = await getById(id, { user, canSeeAll: true });
   taskEvents.extended(saved, { reason }, user);
   return saved;
@@ -436,12 +486,7 @@ const extend = async (id, { new_due_date: newDue, reason, reason_type: reasonTyp
 // Khóa dòng task trong transaction để không đụng lúc admin đang duyệt
 const editSubmission = async (id, user, { note, removeIds = [], files = [] }) => {
   await withActor(user.id, async (transaction) => {
-    const task = await db.Task.findOne({
-      where: { id, deleted_at: null },
-      transaction,
-      lock: transaction.LOCK.UPDATE,
-    });
-    if (!task) throw httpError(404, "Không tìm thấy công việc");
+    const task = await lockOpenTask(id, transaction);
     if (task.assignee_id !== user.id) {
       throw httpError(403, "Chỉ người phụ trách mới sửa được bài nộp");
     }
@@ -481,12 +526,7 @@ const editSubmission = async (id, user, { note, removeIds = [], files = [] }) =>
 // Khóa dòng task trong transaction: 2 người duyệt / trả lại cùng lúc thì người sau nhận 409
 const review = async (id, { decision, note }, user) => {
   await withActor(user.id, async (transaction) => {
-    const task = await db.Task.findOne({
-      where: { id, deleted_at: null },
-      transaction,
-      lock: transaction.LOCK.UPDATE,
-    });
-    if (!task) throw httpError(404, "Không tìm thấy công việc");
+    const task = await lockOpenTask(id, transaction);
     if (task.assignee_id === user.id) {
       throw httpError(403, "Không thể tự duyệt công việc của chính mình");
     }

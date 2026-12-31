@@ -420,6 +420,7 @@ const run = async (pg) => {
   }
   const reasg = await call("PUT", `/tasks/${fut.id}`, tok.admin, { assignee_id: ids.op });
   check("đổi người phụ trách được", reasg.status === 200 && reasg.body.data.assignee_id === ids.op, reasg.body);
+  check("chuyển việc: người nhận ở Chưa bắt đầu", reasg.body.data.status === "TODO" && reasg.body.data.stage === "TODO", reasg.body.data);
   await call("PUT", `/tasks/${fut.id}`, tok.admin, { assignee_id: ids.wr });
   check("sửa body rỗng -> 400", (await call("PUT", `/tasks/${fut.id}`, tok.admin, {})).status === 400);
   const ruE = await call("PUT", `/tasks/${fut.id}`, tok.admin, { original_due_date: add(TODAY, 20) });
@@ -430,6 +431,8 @@ const run = async (pg) => {
   check("Bắt đầu làm", (await call("PATCH", `/tasks/${fut.id}/status`, tok.wr, { status: "DOING" })).body.data?.status === "DOING");
   check("Đang làm -> Chưa bắt đầu (quay lui) bị chặn", (await call("PATCH", `/tasks/${fut.id}/status`, tok.wr, { status: "TODO" })).status === 409);
   check("kèm ghi chú khi chưa hoàn thành -> 400", (await call("PATCH", `/tasks/${ftId}/status`, tok.wr, { status: "DOING", note: "x" })).status >= 400);
+  check("việc tới ngày giao vẫn Chưa bắt đầu", (await call("GET", `/tasks/${ftId}`, tok.wr)).body.data.status === "TODO");
+  await call("PATCH", `/tasks/${ftId}/status`, tok.wr, { status: "DOING" });
   const done = await form("PATCH", `/tasks/${ftId}/status`, tok.wr, { status: "DONE", note: "Đã xong\r\ndòng 2" }, [{ name: "kết quả.docx" }]);
   check("Hoàn thành kèm ghi chú + tệp kết quả", done.status === 200 && done.body.data.approval_status === "PENDING" && done.body.data.stage === "PENDING", done.body);
   check("ghi chú xuống dòng chuẩn hóa \\n", done.body.data?.completion_note === "Đã xong\ndòng 2", done.body.data?.completion_note);
@@ -445,6 +448,7 @@ const run = async (pg) => {
   check("trả lại thiếu lý do -> 400", (await call("PATCH", `/tasks/${ftId}/approval`, tok.op, { decision: "REJECTED" })).status === 400);
   const rej = await call("PATCH", `/tasks/${ftId}/approval`, tok.op, { decision: "REJECTED", note: "Thiếu bảng" });
   check("trả lại -> mở lại việc (chưa hoàn thành)", rej.status === 200 && rej.body.data.approval_status === "REJECTED" && !rej.body.data.completed_at, rej.body.data);
+  check("bị trả lại -> Đang làm (không phải bấm bắt đầu lại)", rej.body.data.status === "DOING" && rej.body.data.stage === "DOING", rej.body.data);
   check("sửa bài nộp khi đã bị trả lại -> 409", (await call("PATCH", `/tasks/${ftId}/submission`, tok.wr, { note: "x" })).status === 409);
   const redo = await call("PATCH", `/tasks/${ftId}/status`, tok.wr, { status: "DONE", note: "Đã bổ sung" });
   check("hoàn thành lại sau khi trả lại -> đợi duyệt", redo.status === 200 && redo.body.data.approval_status === "PENDING", redo.body);
@@ -466,6 +470,8 @@ const run = async (pg) => {
   check("WRITER gia hạn -> 403", (await call("POST", `/tasks/${late.id}/extensions`, tok.wr, { new_due_date: add(TODAY, 2), reason: "x", reason_type: "REASONABLE" })).status === 403);
   const ext = await call("POST", `/tasks/${late.id}/extensions`, tok.op, { new_due_date: add(TODAY, 2), reason: "Chờ số liệu", reason_type: "REASONABLE" });
   check("OPERATOR gia hạn -> hết quá hạn, giai đoạn Đã gia hạn", ext.status === 201 && ext.body.data.status !== "LATE" && ext.body.data.stage === "EXTENDED" && ext.body.data.due_date === add(TODAY, 2), ext.body.data);
+  check("gia hạn việc chưa bắt đầu: vẫn phải bấm bắt đầu trước", (await call("PATCH", `/tasks/${late.id}/status`, tok.wr, { status: "DONE" })).status === 409);
+  await call("PATCH", `/tasks/${late.id}/status`, tok.wr, { status: "DOING" });
   check("sau gia hạn người làm hoàn thành được", (await call("PATCH", `/tasks/${late.id}/status`, tok.wr, { status: "DONE" })).status === 200);
   check("đã hoàn thành không gia hạn được -> 409", (await call("POST", `/tasks/${late.id}/extensions`, tok.admin, { new_due_date: add(TODAY, 9), reason: "x", reason_type: "REASONABLE" })).status === 409);
   const dTask = (await call("POST", "/tasks", tok.admin, T({ title: "Sẽ xóa" }))).body.data.id;
@@ -476,9 +482,54 @@ const run = async (pg) => {
   const hist = (await pg.query("SELECT count(*)::int n FROM change_history WHERE ref_table='tasks' AND ref_id=$1", [String(dTask)])).rows[0].n;
   check("lịch sử thay đổi ghi lại thêm + xóa", hist >= 2, hist);
 
+  sec("Chuyển giao & việc của ADMIN");
+  const mv = (await call("POST", "/tasks", tok.admin, T({ title: "Chuyển giao" }))).body.data;
+  check("ADMIN giao việc bắt đầu hôm nay -> Chưa bắt đầu", mv.status === "TODO" && mv.stage === "TODO", mv);
+  const moveTo = async (who) => (await call("PUT", `/tasks/${mv.id}`, tok.admin, { assignee_id: ids[who] })).body.data;
+  const setSt = (who, status, id = mv.id) => call("PATCH", `/tasks/${id}/status`, tok[who], { status, ...(status === "DONE" ? { note: "bài của " + who } : {}) });
+  await setSt("wr", "DOING");
+  const m1 = await moveTo("op");
+  check("chuyển việc đang làm -> người nhận Chưa bắt đầu", m1.status === "TODO" && m1.stage === "TODO", m1);
+  check("người nhận chưa bấm bắt đầu thì chưa hoàn thành được", (await setSt("op", "DONE")).status === 409);
+  await setSt("op", "DOING");
+  await setSt("op", "DONE");
+  const m2 = await moveTo("wr");
+  check("chuyển việc đang đợi duyệt -> Chưa bắt đầu, bỏ bài nộp", m2.stage === "TODO" && m2.approval_status === "NONE" && !m2.completed_at && !m2.completion_note, m2);
+  await setSt("wr", "DOING");
+  await setSt("wr", "DONE");
+  await call("PATCH", `/tasks/${mv.id}/approval`, tok.admin, { decision: "REJECTED", note: "Làm lại" });
+  const m3 = await moveTo("op");
+  check("chuyển việc bị trả lại -> Chưa bắt đầu, bỏ nhận xét cũ", m3.status === "TODO" && m3.approval_status === "NONE" && !m3.review_note && !m3.reviewed_by, m3);
+  await call("POST", `/tasks/${mv.id}/extensions`, tok.admin, { new_due_date: add(TODAY, 8), reason: "x", reason_type: "REASONABLE" });
+  const m4x = (await call("GET", `/tasks/${mv.id}`, tok.admin)).body.data;
+  check("gia hạn sau khi chuyển -> giai đoạn Đã gia hạn", m4x.stage === "EXTENDED", m4x);
+  await setSt("op", "DOING");
+  const m4 = await moveTo("wr");
+  check("chuyển việc đã gia hạn -> Chưa bắt đầu", m4.status === "TODO" && m4.stage === "TODO", m4);
+  const m5 = (await call("PUT", `/tasks/${mv.id}`, tok.admin, { title: "Chuyển giao (đổi tên)", assignee_id: ids.wr })).body.data;
+  await setSt("wr", "DOING");
+  const m6 = (await call("PUT", `/tasks/${mv.id}`, tok.admin, { title: "Chuyển giao 2", assignee_id: ids.wr })).body.data;
+  check("chỉ đổi tên (cùng người) không làm mất trạng thái", m5.status === "TODO" && m6.status === "DOING", [m5.status, m6.status]);
+
+  const own = (await call("POST", "/tasks", tok.admin, T({ title: "Việc của admin", assignee_id: ids.admin }))).body.data;
+  check("ADMIN tự giao -> Chưa bắt đầu", own.status === "TODO" && own.stage === "TODO", own);
+  check("danh sách công ty có việc của ADMIN", [tok.admin, tok.rd].length === (await Promise.all([tok.admin, tok.rd].map((t) => call("GET", `/tasks?limit=100&assignee_id=${ids.admin}`, t)))).filter((r) => r.body.data.rows.some((x) => x.id === own.id)).length);
+  check("ADMIN chưa bắt đầu thì chưa hoàn thành được", (await setSt("admin", "DONE", own.id)).status === 409);
+  check("ADMIN bấm bắt đầu -> Đang làm", (await setSt("admin", "DOING", own.id)).body.data?.status === "DOING");
+  const ownDone = await setSt("admin", "DONE", own.id);
+  check("ADMIN hoàn thành -> xác nhận luôn, không đợi duyệt", ownDone.status === 200 && ownDone.body.data.stage === "APPROVED" && ownDone.body.data.reviewed_by === ids.admin && ownDone.body.data.completion_note === "bài của admin", ownDone.body);
+  check("việc của ADMIN vào Lịch sử hoàn thành", (await call("GET", "/tasks?mine=true&stage=APPROVED&limit=100", tok.admin)).body.data.rows.some((r) => r.id === own.id));
+  const own2 = (await call("POST", "/tasks", tok.admin, T({ title: "Việc admin sửa xóa", assignee_id: ids.admin }))).body.data.id;
+  check("sửa việc của ADMIN", (await call("PUT", `/tasks/${own2}`, tok.admin, { title: "Đã sửa" })).body.data?.title === "Đã sửa");
+  check("xóa việc của ADMIN", (await call("DELETE", `/tasks/${own2}`, tok.admin)).status === 200);
+  const opOwn = (await call("POST", "/tasks", tok.op, T({ title: "Việc của op", assignee_id: ids.op }))).body.data.id;
+  await setSt("op", "DOING", opOwn);
+  check("OPERATOR hoàn thành vẫn phải đợi duyệt", (await setSt("op", "DONE", opOwn)).body.data?.stage === "PENDING");
+
   sec("Đồng thời");
   for (let round = 1; round <= 3; round++) {
     const cc = (await call("POST", "/tasks", tok.admin, T({ title: `Đồng thời ${round}` }))).body.data.id;
+    await call("PATCH", `/tasks/${cc}/status`, tok.wr, { status: "DOING" });
     await call("PATCH", `/tasks/${cc}/status`, tok.wr, { status: "DONE" });
     const [a1, a2] = await Promise.all([
       call("PATCH", `/tasks/${cc}/approval`, tok.admin, { decision: "APPROVED" }),
@@ -579,6 +630,28 @@ const run = async (pg) => {
   check("xóa việc: người phụ trách nhận thông báo 'đã xóa'", c.wr.got.notif.some((x) => x.notification.type === "TASK_DELETED" && x.notification.task_id === rtDel), c.wr.got.notif);
   check("xóa việc: biến mất khỏi danh sách", !(await call("GET", `/tasks?limit=100`, tok.wr)).body.data.rows.some((r) => r.id === rtDel));
   clear(...Object.values(c));
+  const tr = (await call("POST", "/tasks", tok.admin, T({ title: "Bàn giao" }))).body.data.id;
+  await sleep(400);
+  const transferNotif = async (who) => {
+    clear(...Object.values(c));
+    await call("PUT", `/tasks/${tr}`, tok.admin, { assignee_id: ids[who] });
+    await sleep(400);
+    return Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v.got.notif.filter((x) => x.notification.task_id === tr && x.notification.type === "TASK_REASSIGNED").map((x) => x.notification.title)]));
+  };
+  const t1 = await transferNotif("op");
+  check("chuyển việc: người giao lại + người nhận đều nhận thông báo", t1.wr.length === 1 && t1.op.length === 1 && t1.admin.length === 0, t1);
+  const t2 = await transferNotif("admin");
+  check("ADMIN tự nhận việc: cả 2 vẫn nhận thông báo", t2.op.length === 1 && t2.admin.length === 1 && t2.admin[0].startsWith("Bạn đã chuyển"), t2);
+  const t3 = await transferNotif("wr");
+  check("ADMIN chuyển việc của mình: cả 2 vẫn nhận thông báo", t3.wr.length === 1 && t3.admin.length === 1 && t3.admin[0].startsWith("Bạn đã chuyển"), t3);
+  await call("PUT", `/tasks/${tr}`, tok.admin, { assignee_id: ids.admin });
+  await call("PATCH", `/tasks/${tr}/status`, tok.admin, { status: "DOING" });
+  await sleep(400);
+  clear(...Object.values(c));
+  await call("PATCH", `/tasks/${tr}/status`, tok.admin, { status: "DONE" });
+  await sleep(400);
+  check("ADMIN hoàn thành: không báo 'đợi duyệt', bảng vẫn làm mới", c.op.got.notif.length === 0 && c.op.got.task.some((p) => p.id === tr), c.op.got);
+  clear(...Object.values(c));
   const nl = await call("GET", "/notifications", tok.wr);
   check("API thông báo: danh sách + số chưa đọc", nl.status === 200 && nl.body.data.unread > 0 && nl.body.data.rows.length > 0, nl.body);
   check("trang mặc định tối đa 15", nl.body.data.rows.length <= 15);
@@ -594,8 +667,8 @@ const run = async (pg) => {
   const foreign = (await pg.query("SELECT id FROM notifications WHERE user_id = $1 LIMIT 1", [ids.admin])).rows[0];
   if (foreign) check("không đánh dấu được thông báo của người khác", (await call("PATCH", `/notifications/${foreign.id}/read`, tok.wr)).status === 404);
   check("danh sách chỉ có thông báo của mình", (await call("GET", "/notifications", tok.admin)).body.data.rows.every((r) => r.user_id === undefined || r.user_id === ids.admin));
-  const noSelf = (await pg.query("SELECT count(*)::int n FROM notifications WHERE user_id = actor_id")).rows[0].n;
-  check("không có thông báo tự gửi cho chính mình", noSelf === 0, noSelf);
+  const noSelf = (await pg.query("SELECT count(*)::int n FROM notifications WHERE user_id = actor_id AND type <> 'TASK_REASSIGNED'")).rows[0].n;
+  check("không có thông báo tự gửi cho chính mình (trừ chuyển việc)", noSelf === 0, noSelf);
 
   const vicTask = (await call("POST", "/tasks", tok.admin, T({ title: "Việc của người sắp nghỉ", assignee_id: vic.id }))).body.data.id;
   const vs = await connect((await call("POST", "/auth/login", null, { email: "vic@t.local", password: "Passw0rd!" })).body.data.accessToken);

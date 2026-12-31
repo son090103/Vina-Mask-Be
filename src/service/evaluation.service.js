@@ -86,7 +86,7 @@ SELECT
     WHEN et.approval_status = 'REJECTED' THEN 'REJECTED'
     WHEN et.now_local > et.deadline THEN 'OVERDUE'
     WHEN et.ext_count > 0 THEN 'EXTENDED'
-    WHEN et.now_local::date >= et.start_date THEN 'DOING'
+    WHEN et.manual_status = 'DOING' THEN 'DOING'
     ELSE 'TODO'
   END AS status,
   (SELECT string_agg(f.display_name, ', ' ORDER BY f.kind, f.id)

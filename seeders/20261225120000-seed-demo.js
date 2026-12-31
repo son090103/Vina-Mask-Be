@@ -81,7 +81,7 @@ module.exports = {
           by,
         )
         .then((task) => task.id);
-    // Bắt đầu làm (việc đã tới ngày giao có thể đã tự ở "đang làm" thì bỏ qua)
+    // Bắt đầu làm (đã bắt đầu rồi thì bỏ qua)
     const start = (id, user) => taskService.updateStatus(id, "DOING", user).catch((e) => { if (e.status !== 409) throw e; });
     const finish = async (id, user, note = null) => {
       await start(id, user);

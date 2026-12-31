@@ -51,19 +51,19 @@ const updated = (before, task, body, actor) =>
     const reassigned = task.assignee_id !== oldAssignee;
     broadcast(task, TASK_CHANGE.UPDATED, actor, reassigned ? [oldAssignee] : []);
     const name = await actorName(actor);
+    // Chuyển việc: người giao lại và người nhận đều có thông báo, kể cả khi 1 trong 2 người tự bấm chuyển
     if (reassigned) {
+      const from = await db.User.findByPk(oldAssignee, { attributes: ["full_name"] });
+      const by = (userId) => (userId === actor.id ? "Bạn" : name);
+      const transfer = { type: TYPE.TASK_REASSIGNED, actorId: actor.id, taskId: task.id, includeActor: true };
       await notification.send([task.assignee_id], {
-        type: TYPE.TASK_ASSIGNED,
-        actorId: actor.id,
-        taskId: task.id,
-        title: `${name} giao cho bạn việc ${quote(task.title)}`,
+        ...transfer,
+        title: `${by(task.assignee_id)} đã chuyển việc ${quote(task.title)} của ${from?.full_name ?? "người khác"} cho bạn`,
         body: `Hạn hoàn thành ${formatDate(task.due_date)}`,
       });
       await notification.send([oldAssignee], {
-        type: TYPE.TASK_REASSIGNED,
-        actorId: actor.id,
-        taskId: task.id,
-        title: `${name} đã chuyển việc ${quote(task.title)} cho ${task.assignee_name}`,
+        ...transfer,
+        title: `${by(oldAssignee)} đã chuyển việc ${quote(task.title)} của bạn cho ${task.assignee_name}`,
       });
       return;
     }
@@ -87,12 +87,22 @@ const deleted = (task, actor) =>
     });
   });
 
-// Người phụ trách đổi trạng thái: bắt đầu làm / hoàn thành (chờ duyệt)
+// Người phụ trách đổi trạng thái: bắt đầu làm / hoàn thành (chờ duyệt; việc của ADMIN thì xong luôn)
 const statusChanged = (task, status, actor) =>
   run("status", async () => {
     broadcast(task, TASK_CHANGE.STATUS, actor);
     const name = await actorName(actor);
     const done = status === TASK_STATUS.DONE;
+    if (done && task.approval_status === APPROVAL_STATUS.APPROVED) {
+      await notification.send([task.assigned_by], {
+        type: TYPE.TASK_APPROVED,
+        actorId: actor.id,
+        taskId: task.id,
+        title: `${name} đã hoàn thành ${quote(task.title)}`,
+        body: task.completion_note,
+      });
+      return;
+    }
     await notification.send(await watchers(task), {
       type: done ? TYPE.TASK_SUBMITTED : TYPE.TASK_STARTED,
       actorId: actor.id,

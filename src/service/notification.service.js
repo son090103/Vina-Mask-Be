@@ -31,9 +31,14 @@ const managerIds = async () =>
     )
   ).map((r) => r.id);
 
-// Tạo 1 thông báo cho nhiều người (bỏ người thao tác, bỏ trùng) rồi đẩy qua socket cho từng người
-const send = async (recipientIds, { type, actorId = null, taskId = null, title, body = null }) => {
-  const userIds = [...new Set(recipientIds)].filter((id) => Number.isInteger(id) && id !== actorId);
+// Tạo 1 thông báo cho nhiều người (bỏ người thao tác trừ khi includeActor, bỏ trùng) rồi đẩy qua socket cho từng người
+const send = async (
+  recipientIds,
+  { type, actorId = null, taskId = null, title, body = null, includeActor = false },
+) => {
+  const userIds = [...new Set(recipientIds)].filter(
+    (id) => Number.isInteger(id) && (includeActor || id !== actorId),
+  );
   if (!userIds.length) return [];
   const rows = await select(
     `WITH ins AS (
